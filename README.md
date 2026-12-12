@@ -1,4 +1,4 @@
-# FunkinARM64
+# FunkinARM
 A port of the well-known rhythm game made by the @FunkinCrew with HaxeFlixel for Linux ARM64 and other platforms
 
 
@@ -18,7 +18,7 @@ Native Linux ARM64 (aarch64) build of **Friday Night Funkin' V-Slice 0.8.6**, op
 
 * **`fnf-vslice_0.8.7_arm64.deb`** — Debian/Ubuntu package installer (Recommended)
 
-Grab it from the [Releases page](https://github.com/Miiyamoto255/FunkinARM64/releases).
+Grab it from the [Releases page](https://github.com/Miiyamoto255/FunkinARM/releases).
 A GitHub Actions workflow (`.github/workflows/build-fnf-vslice`) rebuilds the package on every update: it cross-compiles the game with an Ubuntu jammy gcc-12 aarch64 toolchain, headless-boots the ARM64 binary under qemu-user + Xvfb to verify it reaches the end of the preloader, and attaches the `.deb` to the release automatically.
 Another GitHub Actions has been added for multiple systems : now supports up to 4 platforms
 
@@ -86,7 +86,7 @@ sudo apt-get update && sudo apt-get install -y \
 Four supported routes:
 
 ### A. Multiarch compiling script (recommended and up-to-date)
-Do `git clone https://github.com/Miiyamoto255/FunkinARM64/`, then `cd ~/FunkinARM64`, `chmod +x build_fnf_vslice.sh` and finally, `sudo ./build_fnf_vslice`.
+Do `git clone https://github.com/Miiyamoto255/FunkinARM/`, then `cd ~/FunkinARM64`, `chmod +x build_fnf_vslice.sh` and finally, `sudo ./build_fnf_vslice`.
 Compile using the user-friendly terminal GUI/Whiptail.
 
 ### B. One-click CI build (alternative, ARM64 Linux only)
