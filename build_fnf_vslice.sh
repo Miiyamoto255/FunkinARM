@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Friday Night Funkin' (V-Slice) Multi-Architecture Compiling Script
+# Friday Night Funkin' (V-Slice) Multi-Architecture Compiling Script - Made by Miiyamoto255
 # UI: Whiptail (default) or CLI (--cli)
 # Targets:
 #   1) Linux ARM64 (aarch64)  -> .deb
@@ -710,6 +710,8 @@ package_deb() {
 
     cp -a "$bin_dir"/. "$stage_dir/opt/$pkg_name/"
     chmod +x "$stage_dir/opt/$pkg_name/Funkin" || true
+    mkdir -p "$stage_dir/opt/$pkg_name/logs" "$stage_dir/opt/$pkg_name/mods"
+    chmod 1777 "$stage_dir/opt/$pkg_name/logs" "$stage_dir/opt/$pkg_name/mods"
 
     cat > "$stage_dir/usr/local/bin/$pkg_name" <<'EOF'
 #!/usr/bin/env bash
@@ -985,6 +987,20 @@ build_android_armv7() {
         "ndk;29.0.13113456"
 
     export ANDROID_NDK_ROOT="$android_sdk/ndk/29.0.13113456"
+    export ANDROID_NDK_DIR="$ANDROID_NDK_ROOT"
+    export NDK_ROOT="$ANDROID_NDK_ROOT"
+    export NDK_DIR="$ANDROID_NDK_ROOT"
+
+    local ndk_bin="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+    if [[ -d "$ndk_bin" ]]; then
+        export PATH="$ndk_bin:$PATH"
+    fi
+
+    if is_host_arm64 && command -v apt-get >/dev/null 2>&1; then
+        log "Host is aarch64; ensuring qemu-user-static is installed to run x86_64 Android NDK tools..."
+        sudo apt-get install -y qemu-user-static binfmt-support clang || true
+        sudo update-binfmts --enable qemu-x86_64 2>/dev/null || true
+    fi
 
     setup_haxelibs_and_lime
 
