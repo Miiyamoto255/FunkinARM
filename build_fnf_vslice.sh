@@ -1023,6 +1023,11 @@ EOF
     log "Rebuilding Lime Android binaries for ARMv7..."
     haxelib run lime rebuild android -armv7 -DHXCPP_ARMV7 -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
 
+    if [[ -z "${ADMOB_APP_ID:-}" ]] && ! grep -q '^ADMOB_APP_ID=' "$SRC_DIR/.env" 2>/dev/null; then
+        log "ADMOB_APP_ID not set; adding -DNO_FEATURE_MOBILE_ADVERTISEMENTS..."
+        EXTRA_DEFINES+=("-DNO_FEATURE_MOBILE_ADVERTISEMENTS")
+    fi
+
     log "Building FNF V-Slice APK for Android ARMv7..."
     haxelib run lime build android "$BUILD_MODE" -armv7 -DHXCPP_ARMV7 ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
 
