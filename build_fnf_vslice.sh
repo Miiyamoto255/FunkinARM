@@ -448,19 +448,19 @@ install_base_packages() {
             libgl1-mesa-dev libglu1-mesa-dev libasound2-dev \
             libx11-dev libxext-dev libxi-dev libxrandr-dev libxinerama-dev libxss-dev libxfixes-dev libxtst-dev libxkbcommon-dev \
             libpulse-dev libxcursor-dev libdbus-1-dev libdrm-dev libgbm-dev \
-            libudev-dev libwayland-dev libvlc-dev libvlccore-dev
+            libudev-dev libwayland-dev libpipewire-0.3-dev libvlc-dev libvlccore-dev
     elif command -v dnf >/dev/null 2>&1; then
         sudo dnf install -y \
             git curl wget unzip xz tar gcc gcc-c++ make cmake pkgconf-pkg-config python3 \
             mesa-libGL-devel mesa-libGLU-devel alsa-lib-devel \
             libX11-devel libXext-devel libXi-devel libXrandr-devel libXinerama-devel libXScrnSaver-devel libXfixes-devel libXtst-devel libxkbcommon-devel \
             pulseaudio-libs-devel libXcursor-devel dbus-devel libdrm-devel \
-            systemd-devel wayland-devel vlc-devel dpkg
+            systemd-devel wayland-devel pipewire-devel vlc-devel dpkg
     elif command -v pacman >/dev/null 2>&1; then
         sudo pacman -Sy --needed --noconfirm \
             git curl wget unzip xz tar base-devel cmake pkgconf python \
             mesa glu alsa-lib libx11 libxext libxi libxrandr libxinerama libxss libxfixes libxtst libxkbcommon \
-            libpulse libxcursor dbus libdrm systemd wayland vlc dpkg
+            libpulse libxcursor dbus libdrm systemd wayland pipewire vlc dpkg
     else
         die "Unsupported package manager. Please use Debian/Ubuntu, Fedora, or Arch Linux."
     fi
@@ -839,7 +839,7 @@ apt-get update
 apt-get install -y git curl wget unzip xz-utils build-essential python3 g++ gcc make cmake pkg-config \
     libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libx11-dev libxext-dev libxi-dev \
     libxrandr-dev libxinerama-dev libxss-dev libxfixes-dev libxtst-dev libxkbcommon-dev libpulse-dev libxcursor-dev libdbus-1-dev libdrm-dev \
-    libgbm-dev libudev-dev libwayland-dev libvlc-dev libvlccore-dev \
+    libgbm-dev libudev-dev libwayland-dev libpipewire-0.3-dev libvlc-dev libvlccore-dev \
     neko neko-dev haxe
 
 echo "Chroot Haxe version: \$(haxe --version)"
