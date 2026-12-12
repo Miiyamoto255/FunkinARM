@@ -21,6 +21,7 @@ Native Linux ARM64 (aarch64) build of **Friday Night Funkin' V-Slice 0.8.6**, op
 Grab it from the [Releases page](https://github.com/Miiyamoto255/FunkinARM/releases).
 A GitHub Actions workflow (`.github/workflows/build-fnf-vslice`) rebuilds the package on every update: it cross-compiles the game with an Ubuntu jammy gcc-12 aarch64 toolchain, headless-boots the ARM64 binary under qemu-user + Xvfb to verify it reaches the end of the preloader, and attaches the `.deb` to the release automatically.
 Another GitHub Actions has been added for multiple systems : now supports up to 4 platforms
+If the `.deb` is not working, try doing `MESA_GL_VERSION_OVERRIDE=3.3 MESA_GLSL_VERSION_OVERRIDE=330 fnf-vslice`. This can fix the graphics library mismatch.
 
 ---
 
