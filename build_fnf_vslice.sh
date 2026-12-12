@@ -1017,6 +1017,9 @@ EOF
 
     cd "$SRC_DIR"
     export HXCPP_COMPILE_THREADS="$(nproc)"
+    log "Building host Linux lime.ndll (needed by Lime CLI tools during APK packaging)..."
+    haxelib run lime rebuild linux -nocffi
+
     log "Rebuilding Lime Android binaries for ARMv7..."
     haxelib run lime rebuild android -armv7 -DHXCPP_ARMV7 -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
 
@@ -1061,6 +1064,9 @@ build_windows_arm64_llvm_mingw() {
 
     cd "$SRC_DIR"
     export HXCPP_COMPILE_THREADS="$(nproc)"
+    log "Building host Linux lime.ndll (needed by Lime CLI tools)..."
+    haxelib run lime rebuild linux -nocffi
+
     log "Rebuilding Lime for Windows ARM64 (-Dmingw -arm64 -DHXCPP_ARM64)..."
     haxelib run lime rebuild windows -Dmingw -arm64 -DHXCPP_ARM64 -nocffi \
         -DCC=aarch64-w64-mingw32-clang -DCXX=aarch64-w64-mingw32-clang++ \
