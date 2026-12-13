@@ -19,30 +19,113 @@ on:
           - linux-arm32
           - android-armv7
           - windows-arm64
+      publish_to:
+        description: 'Where to upload the compiled builds'
+        required: true
+        default: 'artifact'
+        type: choice
+        options:
+          - artifact
+          - release
+      release_tag:
+        description: 'Release tag (only used when publish_to = release)'
+        required: false
+        default: ''
+        type: string
+      release_title:
+        description: 'Release title (only used when publish_to = release)'
+        required: false
+        default: ''
+        type: string
+      release_notes:
+        description: 'Release description (only used when publish_to = release)'
+        required: false
+        default: 'Automated FNF V-Slice ARM build.'
+        type: string
+  release:
+    types: [published]
+  schedule:
+    # Check FunkinCrew/Funkin every 6 hours for new releases
+    - cron: '0 */6 * * *'
+
+permissions:
+  contents: write
 
 jobs:
-  select-targets:
+  prepare:
     runs-on: ubuntu-24.04-arm
     outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      should_build: ${{ steps.plan.outputs.should_build }}
+      version: ${{ steps.plan.outputs.version }}
+      publish_to: ${{ steps.plan.outputs.publish_to }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+      release_title: ${{ steps.plan.outputs.release_title }}
+      release_notes: ${{ steps.plan.outputs.release_notes }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
-      - id: set-matrix
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "${{ inputs.target }}" = "all" ]; then
-            echo 'matrix=[{"target":"linux-arm64","os":"ubuntu-24.04-arm"},{"target":"linux-arm32","os":"ubuntu-24.04"},{"target":"android-armv7","os":"ubuntu-24.04"},{"target":"windows-arm64","os":"ubuntu-24.04"}]' >> "$GITHUB_OUTPUT"
-          elif [ "${{ inputs.target }}" = "linux-arm64" ]; then
-            echo 'matrix=[{"target":"linux-arm64","os":"ubuntu-24.04-arm"}]' >> "$GITHUB_OUTPUT"
-          else
-            echo 'matrix=[{"target":"${{ inputs.target }}","os":"ubuntu-24.04"}]' >> "$GITHUB_OUTPUT"
+          SHOULD_BUILD="true"
+          VERSION="${{ inputs.version || 'main' }}"
+          TARGET="${{ inputs.target || 'all' }}"
+          PUBLISH_TO="${{ inputs.publish_to || 'artifact' }}"
+          REL_TAG="${{ inputs.release_tag }}"
+          REL_TITLE="${{ inputs.release_title }}"
+          REL_NOTES="${{ inputs.release_notes }}"
+
+          if [ "${{ github.event_name }}" = "release" ]; then
+            VERSION="${{ github.event.release.tag_name }}"
+            PUBLISH_TO="release"
+            REL_TAG="${{ github.event.release.tag_name }}"
+            REL_TITLE="${{ github.event.release.name }}"
+            REL_NOTES="Automated FNF V-Slice ARM builds for ${VERSION}."
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            LATEST_TAG=$(curl -fsSL https://api.github.com/repos/FunkinCrew/Funkin/releases/latest | jq -r '.tag_name // empty')
+            if [ -z "$LATEST_TAG" ] || gh release view "$LATEST_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+              echo "No new FunkinCrew/Funkin release found (latest: ${LATEST_TAG:-unknown})."
+              SHOULD_BUILD="false"
+            else
+              VERSION="$LATEST_TAG"
+              PUBLISH_TO="release"
+              REL_TAG="$LATEST_TAG"
+              REL_TITLE="FNF V-Slice $LATEST_TAG (ARM Builds)"
+              REL_NOTES="Automatically compiled from FunkinCrew/Funkin release $LATEST_TAG."
+            fi
           fi
 
+          if [ -z "$REL_TAG" ]; then REL_TAG="$VERSION"; fi
+          if [ -z "$REL_TITLE" ]; then REL_TITLE="FNF V-Slice $VERSION (ARM Builds)"; fi
+
+          if [ "$TARGET" = "all" ]; then
+            MATRIX='[{"target":"linux-arm64","os":"ubuntu-24.04-arm"},{"target":"linux-arm32","os":"ubuntu-24.04"},{"target":"android-armv7","os":"ubuntu-24.04"},{"target":"windows-arm64","os":"ubuntu-24.04"}]'
+          elif [ "$TARGET" = "linux-arm64" ]; then
+            MATRIX='[{"target":"linux-arm64","os":"ubuntu-24.04-arm"}]'
+          else
+            MATRIX="[{\"target\":\"${TARGET}\",\"os\":\"ubuntu-24.04\"}]"
+          fi
+
+          echo "should_build=$SHOULD_BUILD" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "publish_to=$PUBLISH_TO" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$REL_TAG" >> "$GITHUB_OUTPUT"
+          echo "release_title=$REL_TITLE" >> "$GITHUB_OUTPUT"
+          {
+            echo "release_notes<<EOF_NOTES"
+            echo "$REL_NOTES"
+            echo "EOF_NOTES"
+          } >> "$GITHUB_OUTPUT"
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+
   build:
-    needs: select-targets
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJson(needs.select-targets.outputs.matrix) }}
+        include: ${{ fromJson(needs.prepare.outputs.matrix) }}
 
     steps:
       - name: Checkout repository
@@ -63,14 +146,41 @@ jobs:
           bash build_fnf_vslice.sh \
             --cli \
             --target "${{ matrix.target }}" \
-            --version "${{ inputs.version }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
             --src "$GITHUB_WORKSPACE/funkin-src" \
             --out "$GITHUB_WORKSPACE/build-output" \
             --yes
 
+      - name: Archive Windows ARM64 directory if present
+        if: matrix.target == 'windows-arm64'
+        run: |
+          cd "$GITHUB_WORKSPACE/build-output"
+          for d in fnf-vslice-*-win-arm64; do
+            [ -d "$d" ] && zip -r "${d}.zip" "$d" && rm -rf "$d"
+          done
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: fnf-vslice-${{ matrix.target }}-${{ inputs.version }}
+          name: fnf-vslice-${{ matrix.target }}-${{ needs.prepare.outputs.version }}
           path: build-output/
           if-no-files-found: error
+
+  publish-release:
+    needs: [prepare, build]
+    if: needs.prepare.outputs.should_build == 'true' && needs.prepare.outputs.publish_to == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.release_tag }}
+          name: ${{ needs.prepare.outputs.release_title }}
+          body: ${{ needs.prepare.outputs.release_notes }}
+          files: release-assets/*
