@@ -142,6 +142,15 @@ jobs:
           path: ~/.cache/fnf-vslice-rootfs-*
           key: qemu-trixie-${{ matrix.target }}-v1
 
+      - name: Cache Gradle packages
+        if: matrix.target == 'android-armv7'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-v1
+
       - name: Make build script executable
         run: chmod +x build_fnf_vslice.sh
 
