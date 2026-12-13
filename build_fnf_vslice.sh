@@ -1040,8 +1040,31 @@ EOF
     # Do not pass -DHXCPP_ARMV7 globally on lime build android: project.hxp manages
     # per-arch defines (ARMV7 + ARM64), and forcing -DHXCPP_ARMV7 causes ld.lld
     # to mix libvlc-v7.so with aarch64linux on the ARM64 pass.
+    # Avoid repo.maven.apache.org 429 rate-limits on shared CI runners by using Google's Maven Central mirror first
+    mkdir -p "$HOME/.gradle/init.d"
+    cat > "$HOME/.gradle/init.d/mirrors.gradle" <<'GRADLE_EOF'
+allprojects {
+    buildscript {
+        repositories {
+            google()
+            maven { url "https://maven-central.storage-download.googleapis.com/maven2" }
+            mavenCentral()
+        }
+    }
+    repositories {
+        google()
+        maven { url "https://maven-central.storage-download.googleapis.com/maven2" }
+        mavenCentral()
+    }
+}
+GRADLE_EOF
+
     log "Building FNF V-Slice APK for Android (ARMv7 + ARM64)..."
-    haxelib run lime build android "$BUILD_MODE" ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
+    if ! haxelib run lime build android "$BUILD_MODE" ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}; then
+        log "Android build failed (possible transient Gradle network/429 error); retrying once..."
+        sleep 10
+        haxelib run lime build android "$BUILD_MODE" ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
+    fi
 
     local apk_found
     apk_found="$(find "$SRC_DIR/export" -type f -name "*.apk" | head -n 1 || true)"
