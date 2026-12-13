@@ -982,7 +982,9 @@ build_android_armv7() {
     export JAVA_HOME
     JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
     export PATH="$cmdline_dir/bin:$android_sdk/platform-tools:$PATH"
-    export GRADLE_OPTS="-Dorg.gradle.daemon=false -Xmx4g"
+    unset DISPLAY || true
+    export JAVA_TOOL_OPTIONS="-Djava.awt.headless=true"
+    export GRADLE_OPTS="-Dorg.gradle.daemon=false -Djava.awt.headless=true -Xmx4g"
 
     yes | sdkmanager --licenses >/dev/null 2>&1 || true
     sdkmanager --install \
