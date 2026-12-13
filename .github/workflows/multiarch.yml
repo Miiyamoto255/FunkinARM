@@ -26,19 +26,20 @@ on:
         type: choice
         options:
           - artifact
-          - release
+          - release-new
+          - release-existing
       release_tag:
-        description: 'Release tag (only used when publish_to = release)'
+        description: 'Release tag (for release-new or release-existing)'
         required: false
         default: ''
         type: string
       release_title:
-        description: 'Release title (only used when publish_to = release)'
+        description: 'Release title (only used for release-new)'
         required: false
         default: ''
         type: string
       release_notes:
-        description: 'Release description (only used when publish_to = release)'
+        description: 'Release description (only used for release-new)'
         required: false
         default: 'Automated FNF V-Slice ARM build.'
         type: string
@@ -77,10 +78,8 @@ jobs:
 
           if [ "${{ github.event_name }}" = "release" ]; then
             VERSION="${{ github.event.release.tag_name }}"
-            PUBLISH_TO="release"
+            PUBLISH_TO="release-existing"
             REL_TAG="${{ github.event.release.tag_name }}"
-            REL_TITLE="${{ github.event.release.name }}"
-            REL_NOTES="Automated FNF V-Slice ARM builds for ${VERSION}."
           elif [ "${{ github.event_name }}" = "schedule" ]; then
             LATEST_TAG=$(curl -fsSL https://api.github.com/repos/FunkinCrew/Funkin/releases/latest | jq -r '.tag_name // empty')
             if [ -z "$LATEST_TAG" ] || gh release view "$LATEST_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
@@ -88,11 +87,16 @@ jobs:
               SHOULD_BUILD="false"
             else
               VERSION="$LATEST_TAG"
-              PUBLISH_TO="release"
+              PUBLISH_TO="release-new"
               REL_TAG="$LATEST_TAG"
               REL_TITLE="FNF V-Slice $LATEST_TAG (ARM Builds)"
               REL_NOTES="Automatically compiled from FunkinCrew/Funkin release $LATEST_TAG."
             fi
+          fi
+
+          if [ "$PUBLISH_TO" = "release-existing" ] && [ -z "$REL_TAG" ]; then
+            echo "Error: release_tag is required when publish_to = release-existing." >&2
+            exit 1
           fi
 
           if [ -z "$REL_TAG" ]; then REL_TAG="$VERSION"; fi
@@ -168,7 +172,7 @@ jobs:
 
   publish-release:
     needs: [prepare, build]
-    if: needs.prepare.outputs.should_build == 'true' && needs.prepare.outputs.publish_to == 'release'
+    if: needs.prepare.outputs.should_build == 'true' && startsWith(needs.prepare.outputs.publish_to, 'release-')
     runs-on: ubuntu-latest
     steps:
       - name: Download all build artifacts
@@ -177,7 +181,15 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create GitHub Release
+      - name: Upload to existing GitHub Release
+        if: needs.prepare.outputs.publish_to == 'release-existing'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ needs.prepare.outputs.release_tag }}" release-assets/* --clobber --repo "${{ github.repository }}"
+
+      - name: Create new GitHub Release
+        if: needs.prepare.outputs.publish_to == 'release-new'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.release_tag }}
