@@ -842,7 +842,7 @@ export DEBIAN_FRONTEND=noninteractive
 export HOME=/root
 export HAXELIB_PATH=/root/haxelib
 export HXCPP_COMPILE_THREADS=$(nproc)
-if [ "$deb_arch" = "armhf" ] && [ "$HXCPP_COMPILE_THREADS" -gt 2 ]; then
+if [ "$deb_arch" = "armhf" ] && [ "\$HXCPP_COMPILE_THREADS" -gt 2 ]; then
     export HXCPP_COMPILE_THREADS=2
 fi
 
@@ -987,7 +987,7 @@ build_android_armv7() {
     export PATH="$cmdline_dir/bin:$android_sdk/platform-tools:$PATH"
     unset DISPLAY || true
     export JAVA_TOOL_OPTIONS="-Djava.awt.headless=true"
-    export GRADLE_OPTS="-Dorg.gradle.daemon=false -Djava.awt.headless=true -Xmx4g"
+    export GRADLE_OPTS="-Dorg.gradle.daemon=false -Djava.awt.headless=true -Xmx2048m"
 
     yes | sdkmanager --licenses >/dev/null 2>&1 || true
     sdkmanager --install \
@@ -1047,7 +1047,9 @@ EOF
     mkdir -p "$HOME/.gradle/init.d"
     cat > "$HOME/.gradle/gradle.properties" <<'GPROP_EOF'
 org.gradle.daemon=false
-org.gradle.jvmargs=-Xmx4g -Djava.awt.headless=true
+org.gradle.parallel=false
+org.gradle.workers.max=2
+org.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m -Djava.awt.headless=true
 GPROP_EOF
     cat > "$HOME/.gradle/init.d/mirrors.gradle" <<'GRADLE_EOF'
 allprojects {
@@ -1119,13 +1121,18 @@ build_windows_arm64_llvm_mingw() {
     log "Building host Linux lime.ndll (needed by Lime CLI tools)..."
     haxelib run lime rebuild linux -nocffi
 
-    log "Rebuilding Lime for Windows ARM64 (-Dmingw -arm64 -DHXCPP_ARM64)..."
-    haxelib run lime rebuild windows -Dmingw -arm64 -DHXCPP_ARM64 -nocffi \
+    if ! find .haxelib/hxvlc -iname "*arm64*" 2>/dev/null | grep -q .; then
+        log "hxvlc has no Windows ARM64 libvlc binaries; disabling video playback (-DNO_FEATURE_VIDEO_PLAYBACK)..."
+        EXTRA_DEFINES+=("-DNO_FEATURE_VIDEO_PLAYBACK")
+    fi
+
+    log "Rebuilding Lime for Windows ARM64 (-mingw -arm64 -Dwindows -DHX_WINDOWS -DHXCPP_ARM64)..."
+    haxelib run lime rebuild windows -mingw -arm64 -Dmingw -Dwindows -DHX_WINDOWS -DHXCPP_ARM64 -nocffi \
         -DCC=aarch64-w64-mingw32-clang -DCXX=aarch64-w64-mingw32-clang++ \
         ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
 
     log "Building FNF V-Slice Windows ARM64 (.exe)..."
-    haxelib run lime build windows "$BUILD_MODE" -Dmingw -arm64 -DHXCPP_ARM64 \
+    haxelib run lime build windows "$BUILD_MODE" -mingw -arm64 -Dmingw -Dwindows -DHX_WINDOWS -DHXCPP_ARM64 \
         -DCC=aarch64-w64-mingw32-clang -DCXX=aarch64-w64-mingw32-clang++ \
         ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
 
