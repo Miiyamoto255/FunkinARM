@@ -677,7 +677,7 @@ setup_haxelibs_and_lime() {
         patch_lime_openal_for_arm
     fi
 
-    haxelib --always run lime setup -nocffi
+    yes n | haxelib --always run lime setup -nocffi || true
     haxelib run lime rebuild tools -nocffi || true
     haxelib run lime rebuild hxcpp -nocffi || true
 }
@@ -842,6 +842,9 @@ export DEBIAN_FRONTEND=noninteractive
 export HOME=/root
 export HAXELIB_PATH=/root/haxelib
 export HXCPP_COMPILE_THREADS=$(nproc)
+if [ "$deb_arch" = "armhf" ] && [ "$HXCPP_COMPILE_THREADS" -gt 2 ]; then
+    export HXCPP_COMPILE_THREADS=2
+fi
 
 apt-get update
 apt-get install -y git curl wget unzip xz-utils build-essential python3 g++ gcc make cmake pkg-config \
@@ -924,7 +927,7 @@ for root, _, files in os.walk(".haxelib/lime/git/project/lib/openal"):
                 f.write(c)
 PYINNER
 
-haxelib --always run lime setup -nocffi
+yes n | haxelib --always run lime setup -nocffi || true
 haxelib run lime rebuild tools -nocffi || true
 haxelib run lime rebuild hxcpp -nocffi || true
 if ! haxelib run lime rebuild linux $lime_arch $hxcpp_def -nocffi ${EXTRA_DEFINES[*]:-}; then
@@ -951,7 +954,7 @@ CHROOT_EOF
 build_android_armv7() {
     log "Installing Java JDK 17 and Android SDK/NDK..."
     if command -v apt-get >/dev/null 2>&1; then
-        sudo apt-get install -y openjdk-17-jdk unzip wget
+        sudo apt-get install -y openjdk-17-jdk unzip wget xvfb
     elif command -v dnf >/dev/null 2>&1; then
         sudo dnf install -y java-17-openjdk-devel unzip wget
     elif command -v pacman >/dev/null 2>&1; then
@@ -1042,6 +1045,10 @@ EOF
     # to mix libvlc-v7.so with aarch64linux on the ARM64 pass.
     # Avoid repo.maven.apache.org 429 rate-limits on shared CI runners by using Google's Maven Central mirror first
     mkdir -p "$HOME/.gradle/init.d"
+    cat > "$HOME/.gradle/gradle.properties" <<'GPROP_EOF'
+org.gradle.daemon=false
+org.gradle.jvmargs=-Xmx4g -Djava.awt.headless=true
+GPROP_EOF
     cat > "$HOME/.gradle/init.d/mirrors.gradle" <<'GRADLE_EOF'
 allprojects {
     buildscript {
@@ -1059,11 +1066,16 @@ allprojects {
 }
 GRADLE_EOF
 
+    local run_prefix=()
+    if command -v xvfb-run >/dev/null 2>&1; then
+        run_prefix=(xvfb-run -a)
+    fi
+
     log "Building FNF V-Slice APK for Android (ARMv7 + ARM64)..."
-    if ! haxelib run lime build android "$BUILD_MODE" ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}; then
+    if ! "${run_prefix[@]}" haxelib run lime build android "$BUILD_MODE" ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}; then
         log "Android build failed (possible transient Gradle network/429 error); retrying once..."
         sleep 10
-        haxelib run lime build android "$BUILD_MODE" ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
+        "${run_prefix[@]}" haxelib run lime build android "$BUILD_MODE" ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
     fi
 
     local apk_found
