@@ -1026,23 +1026,20 @@ EOF
     log "Building host Linux lime.ndll (needed by Lime CLI tools during APK packaging)..."
     haxelib run lime rebuild linux -nocffi
 
-    log "Rebuilding Lime Android binaries for ARMv7..."
-    haxelib run lime rebuild android -armv7 -DHXCPP_ARMV7 -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
-    if grep -q "EXCLUDE_ARM64" "$SRC_DIR/project.hxp" 2>/dev/null; then
-        log "Detected EXCLUDE_ARM64 in project.hxp; building ARMv7-only APK..."
-        EXTRA_DEFINES+=("-DEXCLUDE_ARM64")
-    else
-        log "Rebuilding Lime Android ARM64 binary (required by project.hxp)..."
-        haxelib run lime rebuild android -arm64 -DHXCPP_ARM64 -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
-    fi
+    log "Rebuilding Lime Android binaries (ARMv7 and ARM64)..."
+    haxelib run lime rebuild android -armv7 -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
+    haxelib run lime rebuild android -arm64 -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
 
     if [[ -z "${ADMOB_APP_ID:-}" ]] && ! grep -q '^ADMOB_APP_ID=' "$SRC_DIR/.env" 2>/dev/null; then
         log "ADMOB_APP_ID not set; adding -DNO_FEATURE_MOBILE_ADVERTISEMENTS..."
         EXTRA_DEFINES+=("-DNO_FEATURE_MOBILE_ADVERTISEMENTS")
     fi
 
-    log "Building FNF V-Slice APK for Android ARMv7..."
-    haxelib run lime build android "$BUILD_MODE" -armv7 -DHXCPP_ARMV7 ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
+    # Do not pass -DHXCPP_ARMV7 globally on lime build android: project.hxp manages
+    # per-arch defines (ARMV7 + ARM64), and forcing -DHXCPP_ARMV7 causes ld.lld
+    # to mix libvlc-v7.so with aarch64linux on the ARM64 pass.
+    log "Building FNF V-Slice APK for Android (ARMv7 + ARM64)..."
+    haxelib run lime build android "$BUILD_MODE" ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
 
     local apk_found
     apk_found="$(find "$SRC_DIR/export" -type f -name "*.apk" | head -n 1 || true)"
