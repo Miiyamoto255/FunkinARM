@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Friday Night Funkin' (V-Slice) Multi-Architecture Compiling Script - Made by Miiyamoto255
+# Friday Night Funkin' (V-Slice & Psych Engine) Multi-Arch Compiling Script
 # UI: Whiptail (default) or CLI (--cli)
+# Engines:
+#   - vslice : FunkinCrew/Funkin
+#   - psych  : ShadowMario/FNF-PsychEngine
 # Targets:
 #   1) Linux ARM64 (aarch64)  -> .deb
 #   2) Linux ARM32 (armhf)    -> .deb
-#   3) Android ARMv7          -> .apk
+#   3) Android ARMv7 (+ARM64) -> .apk
 #   4) Windows ARM64          -> .exe
+#   5) HTML5 (Web)            -> .zip
 #
 # Uses QEMU (qemu-user-static / qemu-system-aarch64) automatically when the
 # host CPU is not ARM for Linux ARM and Windows ARM targets.
@@ -18,19 +22,25 @@ set -euo pipefail
 # ------------------------------------------------------------------------------
 # Configuration & Defaults
 # ------------------------------------------------------------------------------
-BACKTITLE="Friday Night Funkin' V-Slice — Multi-Arch Compiler (Whiptail)"
-REPO_URL="https://github.com/FunkinCrew/Funkin.git"
+BACKTITLE="FNF (V-Slice & Psych Engine) — Multi-Arch Compiler"
+VSLICE_REPO_URL="https://github.com/FunkinCrew/Funkin.git"
+PSYCH_REPO_URL="https://github.com/ShadowMario/FNF-PsychEngine.git"
+
 HAXE_VERSION="4.3.6"
 NEKO_VERSION="2.3.0"
 LLVM_MINGW_VERSION="20241217"
 
-DEFAULT_SRC_DIR="$HOME/Funkin"
-DEFAULT_OUT_DIR="$HOME/fnf-vslice-builds"
-LOG_FILE="/tmp/fnf_vslice_build_$(date +%Y%m%d_%H%M%S).log"
+DEFAULT_OUT_DIR="$HOME/fnf-builds"
+LOG_FILE="/tmp/fnf_build_$(date +%Y%m%d_%H%M%S).log"
 
 HOST_ARCH="$(uname -m)"
 USE_CLI=false
 AUTO_YES=false
+ENGINE="vslice"
+REPO_URL="$VSLICE_REPO_URL"
+PKG_SLUG="fnf-vslice"
+DEFAULT_SRC_DIR="$HOME/Funkin"
+
 TARGET_ARCH=""
 FUNKIN_VERSION=""
 SRC_DIR=""
@@ -51,9 +61,10 @@ Usage: $(basename "$0") [OPTIONS]
 
 Options:
   --cli                     Run in terminal CLI mode instead of Whiptail UI
-  -t, --target <target>     Target: linux-arm64 | linux-arm32 | android-armv7 | windows-arm64
-  -v, --version <ref>       Branch, tag, or commit (e.g. main, v0.8.1)
-  -s, --src <dir>           Source directory (default: $DEFAULT_SRC_DIR)
+  -e, --engine <engine>     Engine: vslice | psych (default: vslice)
+  -t, --target <target>     Target: linux-arm64 | linux-arm32 | android-armv7 | windows-arm64 | html5
+  -v, --version <ref>       Branch, tag, or commit (e.g. main, v0.8.6)
+  -s, --src <dir>           Source directory (default: ~/Funkin or ~/FNF-PsychEngine)
   -o, --out <dir>           Output directory (default: $DEFAULT_OUT_DIR)
   --debug                   Build in -debug mode instead of -release
   --clean                   Pass -clean to lime rebuild/build
@@ -67,8 +78,27 @@ Options:
 Examples:
   $(basename "$0")
   $(basename "$0") --cli
-  $(basename "$0") --cli -t linux-arm64 -v v0.8.1 -y
+  $(basename "$0") --cli -e vslice -t linux-arm64 -v main -y
+  $(basename "$0") --cli -e psych -t html5 -v main -y
 EOF
+}
+
+set_engine_defaults() {
+    case "$ENGINE" in
+        vslice)
+            REPO_URL="$VSLICE_REPO_URL"
+            PKG_SLUG="fnf-vslice"
+            DEFAULT_SRC_DIR="$HOME/Funkin"
+            ;;
+        psych)
+            REPO_URL="$PSYCH_REPO_URL"
+            PKG_SLUG="fnf-psych-engine"
+            DEFAULT_SRC_DIR="$HOME/FNF-PsychEngine"
+            ;;
+        *)
+            die "Unknown engine: $ENGINE (use 'vslice' or 'psych')"
+            ;;
+    esac
 }
 
 parse_args() {
@@ -77,6 +107,11 @@ parse_args() {
             --cli)
                 USE_CLI=true
                 shift
+                ;;
+            -e|--engine)
+                [[ $# -ge 2 ]] || { echo "Missing value for $1" >&2; exit 1; }
+                ENGINE="$2"
+                shift 2
                 ;;
             -t|--target)
                 [[ $# -ge 2 ]] || { echo "Missing value for $1" >&2; exit 1; }
@@ -146,6 +181,7 @@ parse_args() {
                 ;;
         esac
     done
+    set_engine_defaults
 }
 
 # ------------------------------------------------------------------------------
@@ -212,16 +248,15 @@ fetch_available_tags() {
 }
 
 version_ge() {
-    # Returns 0 if $1 >= $2 (semver)
     [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n 1)" == "$2" ]]
 }
 
 # ------------------------------------------------------------------------------
 # Whiptail UI
 # ------------------------------------------------------------------------------
-select_funkin_version_whiptail() {
+select_version_whiptail() {
     local menu_items=("main" "Latest development branch (main)")
-    log "Fetching available FNF V-Slice tags from GitHub..."
+    log "Fetching available tags for $ENGINE from GitHub..."
     local tags
     tags="$(fetch_available_tags)"
     if [[ -n "$tags" ]]; then
@@ -230,24 +265,23 @@ select_funkin_version_whiptail() {
             menu_items+=("$tag" "Release tag $tag")
         done <<< "$tags"
     else
-        menu_items+=(
-            "v0.8.1" "Release v0.8.1"
-            "v0.8.0" "Release v0.8.0"
-            "v0.7.1" "Release v0.7.1"
-            "v0.6.3" "Release v0.6.3"
-        )
+        if [[ "$ENGINE" == "psych" ]]; then
+            menu_items+=("1.0" "Psych Engine 1.0" "0.7.3" "Psych Engine 0.7.3" "0.6.3" "Psych Engine 0.6.3")
+        else
+            menu_items+=("v0.8.6" "Release v0.8.6" "v0.8.1" "Release v0.8.1" "v0.7.1" "Release v0.7.1")
+        fi
     fi
     menu_items+=("custom" "Enter a custom branch, tag, or commit")
 
     local chosen
-    chosen=$(whiptail --title "Select FNF V-Slice Version" --backtitle "$BACKTITLE" \
+    chosen=$(whiptail --title "Select Version ($ENGINE)" --backtitle "$BACKTITLE" \
         --menu "Choose which branch or release tag to clone (--depth 1):" 20 72 10 \
         "${menu_items[@]}" \
         3>&1 1>&2 2>&3) || exit 0
 
     if [[ "$chosen" == "custom" ]]; then
         chosen=$(whiptail --title "Custom Version" --backtitle "$BACKTITLE" \
-            --inputbox "Enter branch name, tag (e.g. v0.8.1), or commit hash:" \
+            --inputbox "Enter branch name, tag, or commit hash:" \
             10 72 "main" 3>&1 1>&2 2>&3) || exit 0
         chosen="$(normalize_path "$chosen" "main")"
     fi
@@ -256,48 +290,72 @@ select_funkin_version_whiptail() {
 }
 
 show_whiptail_ui() {
+    ENGINE=$(whiptail --title "Select FNF Engine" --backtitle "$BACKTITLE" \
+        --menu "Choose which Friday Night Funkin' engine to compile:" 13 72 2 \
+        "vslice" "FNF V-Slice (FunkinCrew/Funkin)" \
+        "psych"  "Psych Engine (ShadowMario/FNF-PsychEngine)" \
+        3>&1 1>&2 2>&3) || exit 0
+    set_engine_defaults
+
     TARGET_ARCH=$(whiptail --title "Select Target Platform" --backtitle "$BACKTITLE" \
-        --menu "Host CPU detected: $HOST_ARCH\nChoose the FNF V-Slice build target:" 16 72 4 \
+        --menu "Host CPU: $HOST_ARCH | Engine: $ENGINE\nChoose the build target:" 17 72 5 \
         "linux-arm64"   "Linux ARM64 (aarch64)  -> .deb package" \
         "linux-arm32"   "Linux ARM32 (armhf)    -> .deb package" \
-        "android-armv7" "Android ARMv7          -> .apk package" \
+        "android-armv7" "Android ARMv7 (+ARM64) -> .apk package" \
         "windows-arm64" "Windows ARM64          -> .exe package" \
+        "html5"         "HTML5 (Web)            -> .zip bundle" \
         3>&1 1>&2 2>&3) || exit 0
 
-    select_funkin_version_whiptail
+    select_version_whiptail
 
     local raw_src=""
     raw_src=$(whiptail --title "Source Directory" --backtitle "$BACKTITLE" \
-        --inputbox "Enter path to FunkinCrew/Funkin source directory\n(will be shallow-cloned with --depth 1 if it does not exist):" \
+        --inputbox "Enter path to $ENGINE source directory\n(will be shallow-cloned with --depth 1 if it does not exist):" \
         11 72 "$DEFAULT_SRC_DIR" 3>&1 1>&2 2>&3) || exit 0
     SRC_DIR="$(normalize_path "$raw_src" "$DEFAULT_SRC_DIR")"
 
     local raw_out=""
     raw_out=$(whiptail --title "Output Directory" --backtitle "$BACKTITLE" \
-        --inputbox "Enter output directory for the final .deb / .apk / .exe:" \
+        --inputbox "Enter output directory for the final .deb / .apk / .exe / .zip:" \
         10 72 "$DEFAULT_OUT_DIR" 3>&1 1>&2 2>&3) || exit 0
     OUT_DIR="$(normalize_path "$raw_out" "$DEFAULT_OUT_DIR")"
 
     local flags_raw=""
-    flags_raw=$(whiptail --title "Build Options & Feature Flags" --backtitle "$BACKTITLE" \
-        --checklist "Select optional Haxe/Lime defines (Space to toggle, Enter to confirm):" 17 76 6 \
-        "DEBUG"             "Build in -debug mode instead of -release" OFF \
-        "GITHUB_BUILD"      "Enable -DGITHUB_BUILD (debug hotkeys without -debug)" ON \
-        "POLYMOD_MODS"      "Enable -DFEATURE_POLYMOD_MODS (modding support)" ON \
-        "VIDEO_PLAYBACK"    "Enable -DFEATURE_VIDEO_PLAYBACK (hxvlc cutscenes)" ON \
-        "NO_DISCORD_RPC"    "Disable Discord RPC (-DNO_FEATURE_DISCORD_RPC)" ON \
-        "CLEAN_BUILD"       "Pass -clean to lime rebuild/build" OFF \
-        3>&1 1>&2 2>&3) || exit 0
+    if [[ "$ENGINE" == "vslice" ]]; then
+        flags_raw=$(whiptail --title "V-Slice Build Options" --backtitle "$BACKTITLE" \
+            --checklist "Select optional Haxe/Lime defines (Space to toggle, Enter to confirm):" 17 76 6 \
+            "DEBUG"             "Build in -debug mode instead of -release" OFF \
+            "GITHUB_BUILD"      "Enable -DGITHUB_BUILD (debug hotkeys without -debug)" ON \
+            "POLYMOD_MODS"      "Enable -DFEATURE_POLYMOD_MODS (modding support)" ON \
+            "VIDEO_PLAYBACK"    "Enable -DFEATURE_VIDEO_PLAYBACK (hxvlc cutscenes)" ON \
+            "NO_DISCORD_RPC"    "Disable Discord RPC (-DNO_FEATURE_DISCORD_RPC)" ON \
+            "CLEAN_BUILD"       "Pass -clean to lime rebuild/build" OFF \
+            3>&1 1>&2 2>&3) || exit 0
+    else
+        flags_raw=$(whiptail --title "Psych Engine Build Options" --backtitle "$BACKTITLE" \
+            --checklist "Select optional Haxe/Lime defines (Space to toggle, Enter to confirm):" 17 76 6 \
+            "DEBUG"             "Build in -debug mode instead of -release" OFF \
+            "MODS_ALLOWED"      "Enable -DMODS_ALLOWED" ON \
+            "LUA_ALLOWED"       "Enable -DLUA_ALLOWED" ON \
+            "HSCRIPT_ALLOWED"   "Enable -DHSCRIPT_ALLOWED" ON \
+            "NO_DISCORD"        "Disable Discord RPC (-DNO_DISCORD_ALLOWED)" ON \
+            "CLEAN_BUILD"       "Pass -clean to lime rebuild/build" OFF \
+            3>&1 1>&2 2>&3) || exit 0
+    fi
 
     for flag in $flags_raw; do
         flag="${flag//\"/}"
         case "$flag" in
-            DEBUG)          BUILD_MODE="-debug" ;;
-            GITHUB_BUILD)   EXTRA_DEFINES+=("-DGITHUB_BUILD") ;;
-            POLYMOD_MODS)   EXTRA_DEFINES+=("-DFEATURE_POLYMOD_MODS") ;;
-            VIDEO_PLAYBACK) EXTRA_DEFINES+=("-DFEATURE_VIDEO_PLAYBACK") ;;
-            NO_DISCORD_RPC) EXTRA_DEFINES+=("-DNO_FEATURE_DISCORD_RPC") ;;
-            CLEAN_BUILD)    EXTRA_DEFINES+=("-clean") ;;
+            DEBUG)           BUILD_MODE="-debug" ;;
+            GITHUB_BUILD)    EXTRA_DEFINES+=("-DGITHUB_BUILD") ;;
+            POLYMOD_MODS)    EXTRA_DEFINES+=("-DFEATURE_POLYMOD_MODS") ;;
+            VIDEO_PLAYBACK)  EXTRA_DEFINES+=("-DFEATURE_VIDEO_PLAYBACK") ;;
+            NO_DISCORD_RPC)  EXTRA_DEFINES+=("-DNO_FEATURE_DISCORD_RPC") ;;
+            MODS_ALLOWED)    EXTRA_DEFINES+=("-DMODS_ALLOWED") ;;
+            LUA_ALLOWED)     EXTRA_DEFINES+=("-DLUA_ALLOWED") ;;
+            HSCRIPT_ALLOWED) EXTRA_DEFINES+=("-DHSCRIPT_ALLOWED") ;;
+            NO_DISCORD)      EXTRA_DEFINES+=("-DNO_DISCORD_ALLOWED") ;;
+            CLEAN_BUILD)     EXTRA_DEFINES+=("-clean") ;;
         esac
     done
 
@@ -318,38 +376,53 @@ show_whiptail_ui() {
     fi
 
     whiptail --title "Confirm Build" --backtitle "$BACKTITLE" \
-        --yesno "Target:       $TARGET_ARCH\nVersion:      $FUNKIN_VERSION (--depth 1)\nHost CPU:     $HOST_ARCH\nSource Dir:   $SRC_DIR\nOutput Dir:   $OUT_DIR\nBuild Mode:   $BUILD_MODE\nFlags:        ${EXTRA_DEFINES[*]:-none}\n\nProceed with dependency installation and compilation?" \
-        16 74 || exit 0
+        --yesno "Engine:       $ENGINE\nTarget:       $TARGET_ARCH\nVersion:      $FUNKIN_VERSION (--depth 1)\nHost CPU:     $HOST_ARCH\nSource Dir:   $SRC_DIR\nOutput Dir:   $OUT_DIR\nBuild Mode:   $BUILD_MODE\nFlags:        ${EXTRA_DEFINES[*]:-none}\n\nProceed with dependency installation and compilation?" \
+        17 74 || exit 0
 }
 
 # ------------------------------------------------------------------------------
 # CLI Interactive / Flag-Driven Setup
 # ------------------------------------------------------------------------------
 show_cli_ui() {
-    echo "=== Friday Night Funkin' V-Slice Multi-Arch Builder (CLI Mode) ==="
-    echo "Host CPU: $HOST_ARCH"
+    echo "=== FNF Multi-Arch Builder (CLI Mode) ==="
+    echo "Host CPU: $HOST_ARCH | Engine: $ENGINE"
     echo
 
     if [[ -z "$TARGET_ARCH" ]]; then
+        echo "Select engine:"
+        echo "  1) vslice (FunkinCrew/Funkin)"
+        echo "  2) psych  (ShadowMario/FNF-PsychEngine)"
+        local e_choice=""
+        read -rp "Enter choice [1-2, default: 1]: " e_choice
+        case "${e_choice:-1}" in
+            1|vslice) ENGINE="vslice" ;;
+            2|psych)  ENGINE="psych" ;;
+            *) die "Invalid engine selection: $e_choice" ;;
+        esac
+        set_engine_defaults
+
+        echo
         echo "Select target platform:"
         echo "  1) linux-arm64   (Linux ARM64 -> .deb)"
         echo "  2) linux-arm32   (Linux ARM32 -> .deb)"
-        echo "  3) android-armv7 (Android ARMv7 -> .apk)"
+        echo "  3) android-armv7 (Android ARMv7+ARM64 -> .apk)"
         echo "  4) windows-arm64 (Windows ARM64 -> .exe)"
+        echo "  5) html5         (HTML5 Web -> .zip)"
         local choice=""
-        read -rp "Enter choice [1-4]: " choice
+        read -rp "Enter choice [1-5]: " choice
         case "$choice" in
             1|linux-arm64)   TARGET_ARCH="linux-arm64" ;;
             2|linux-arm32)   TARGET_ARCH="linux-arm32" ;;
             3|android-armv7) TARGET_ARCH="android-armv7" ;;
             4|windows-arm64) TARGET_ARCH="windows-arm64" ;;
+            5|html5)         TARGET_ARCH="html5" ;;
             *) die "Invalid target selection: $choice" ;;
         esac
     fi
 
     if [[ -z "$FUNKIN_VERSION" ]]; then
         echo
-        echo "Fetching available FNF V-Slice tags from GitHub..."
+        echo "Fetching available tags for $ENGINE from GitHub..."
         local tags
         tags="$(fetch_available_tags)"
         if [[ -n "$tags" ]]; then
@@ -378,12 +451,14 @@ show_cli_ui() {
     fi
 
     if [[ "$DEFINES_SET" == false ]]; then
-        EXTRA_DEFINES+=(
-            "-DGITHUB_BUILD"
-            "-DFEATURE_POLYMOD_MODS"
-            "-DFEATURE_VIDEO_PLAYBACK"
-            "-DNO_FEATURE_DISCORD_RPC"
-        )
+        if [[ "$ENGINE" == "vslice" ]]; then
+            EXTRA_DEFINES+=(
+                "-DGITHUB_BUILD"
+                "-DFEATURE_POLYMOD_MODS"
+                "-DFEATURE_VIDEO_PLAYBACK"
+                "-DNO_FEATURE_DISCORD_RPC"
+            )
+        fi
     fi
 
     if [[ "$TARGET_ARCH" == "windows-arm64" && "$WIN_ARM_METHOD" == "qemu-vm" && -z "$WIN_QCOW2_PATH" ]]; then
@@ -394,6 +469,7 @@ show_cli_ui() {
 
     echo
     echo "Build Configuration:"
+    echo "  Engine:     $ENGINE"
     echo "  Target:     $TARGET_ARCH"
     echo "  Version:    $FUNKIN_VERSION (--depth 1)"
     echo "  Source Dir: $SRC_DIR"
@@ -416,7 +492,7 @@ show_cli_ui() {
 }
 
 # ------------------------------------------------------------------------------
-# Base System Dependencies, Haxe, Neko, & Funkin Source
+# Base System Dependencies, Haxe, Neko, & Source Checkout
 # ------------------------------------------------------------------------------
 needs_qemu_chroot() {
     case "$TARGET_ARCH" in
@@ -443,7 +519,7 @@ install_base_packages() {
     if command -v apt-get >/dev/null 2>&1; then
         sudo apt-get update
         sudo apt-get install -y \
-            git curl wget unzip xz-utils tar build-essential python3 \
+            git curl wget unzip zip xz-utils tar build-essential python3 \
             g++ gcc make cmake pkg-config dpkg-dev \
             libgl1-mesa-dev libglu1-mesa-dev libasound2-dev \
             libx11-dev libxext-dev libxi-dev libxrandr-dev libxinerama-dev libxss-dev libxfixes-dev libxtst-dev libxkbcommon-dev \
@@ -451,14 +527,14 @@ install_base_packages() {
             libudev-dev libwayland-dev libpipewire-0.3-dev libvlc-dev libvlccore-dev
     elif command -v dnf >/dev/null 2>&1; then
         sudo dnf install -y \
-            git curl wget unzip xz tar gcc gcc-c++ make cmake pkgconf-pkg-config python3 \
+            git curl wget unzip zip xz tar gcc gcc-c++ make cmake pkgconf-pkg-config python3 \
             mesa-libGL-devel mesa-libGLU-devel alsa-lib-devel \
             libX11-devel libXext-devel libXi-devel libXrandr-devel libXinerama-devel libXScrnSaver-devel libXfixes-devel libXtst-devel libxkbcommon-devel \
             pulseaudio-libs-devel libXcursor-devel dbus-devel libdrm-devel \
             systemd-devel wayland-devel pipewire-devel vlc-devel dpkg
     elif command -v pacman >/dev/null 2>&1; then
         sudo pacman -Sy --needed --noconfirm \
-            git curl wget unzip xz tar base-devel cmake pkgconf python \
+            git curl wget unzip zip xz tar base-devel cmake pkgconf python \
             mesa glu alsa-lib libx11 libxext libxi libxrandr libxinerama libxss libxfixes libxtst libxkbcommon \
             libpulse libxcursor dbus libdrm systemd wayland pipewire vlc dpkg
     else
@@ -467,14 +543,14 @@ install_base_packages() {
 }
 
 install_haxe_and_neko() {
+    if [[ -d "/opt/haxe/std" ]]; then
+        export HAXE_STD_PATH="/opt/haxe/std"
+    fi
     local current_haxe=""
     if command -v haxe >/dev/null 2>&1; then
         current_haxe="$(haxe --version 2>/dev/null | head -n1 || true)"
     fi
 
-    if [[ -d "/opt/haxe/std" ]]; then
-        export HAXE_STD_PATH="/opt/haxe/std"
-    fi
     if [[ -n "$current_haxe" ]] && version_ge "$current_haxe" "$HAXE_VERSION" && command -v neko >/dev/null 2>&1; then
         log "Haxe $current_haxe (>= $HAXE_VERSION) and Neko already installed."
         return 0
@@ -482,7 +558,6 @@ install_haxe_and_neko() {
 
     log "Installing Haxe (>= $HAXE_VERSION) and Neko..."
 
-    # On ARM hosts, HaxeFoundation does not publish official Linux ARM tarballs; use distro package manager
     if is_host_arm64 || is_host_arm32; then
         if command -v apt-get >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y haxe neko neko-dev
@@ -499,7 +574,6 @@ install_haxe_and_neko() {
         return 0
     fi
 
-    # x86_64 Linux: download official Haxe 4.3.6 linux64 tarball + Neko
     local tmp_dir
     tmp_dir="$(mktemp -d)"
 
@@ -538,14 +612,14 @@ install_haxe_and_neko() {
     log "Haxe $(haxe --version) ready."
 }
 
-prepare_funkin_source() {
+prepare_source() {
     [[ -n "$SRC_DIR" ]] || die "Source directory path cannot be empty."
     [[ -n "$OUT_DIR" ]] || die "Output directory path cannot be empty."
 
     mkdir -p "$(dirname "$SRC_DIR")" "$OUT_DIR"
 
     if [[ ! -d "$SRC_DIR/.git" ]]; then
-        log "Shallow-cloning FunkinCrew/Funkin ($FUNKIN_VERSION, --depth 1) into $SRC_DIR..."
+        log "Shallow-cloning $REPO_URL ($FUNKIN_VERSION, --depth 1) into $SRC_DIR..."
         if ! git clone --depth 1 --branch "$FUNKIN_VERSION" "$REPO_URL" "$SRC_DIR"; then
             git clone --depth 1 "$REPO_URL" "$SRC_DIR"
             cd "$SRC_DIR"
@@ -553,7 +627,7 @@ prepare_funkin_source() {
             git checkout FETCH_HEAD
         fi
     else
-        log "Using existing Funkin repository at $SRC_DIR; checking out $FUNKIN_VERSION (--depth 1)..."
+        log "Using existing repository at $SRC_DIR; checking out $FUNKIN_VERSION (--depth 1)..."
         cd "$SRC_DIR"
         git fetch --depth 1 origin "$FUNKIN_VERSION" || git fetch --depth 1 origin "refs/tags/$FUNKIN_VERSION:refs/tags/$FUNKIN_VERSION" || true
         git checkout "$FUNKIN_VERSION" 2>/dev/null || git checkout FETCH_HEAD
@@ -561,11 +635,10 @@ prepare_funkin_source() {
 
     cd "$SRC_DIR"
     touch .env
-    log "Updating git submodules (--depth 1, including funkin.assets)..."
+    log "Updating git submodules (--depth 1)..."
     git submodule update --init --recursive --depth 1
 }
 
-# Pre-seed git libraries from hmm.json if hmm/haxelib shallow-checkout fails on a commit SHA
 preseed_hmm_git_libs() {
     python3 - <<'PYEOF'
 import json, os, subprocess
@@ -601,8 +674,6 @@ PYEOF
 }
 
 patch_lime_openal_for_arm() {
-    local openal_dir=".haxelib/lime/git/project/lib/openal"
-    [[ -d "$openal_dir" ]] || return 0
     log "Patching Lime OpenAL headers for ARM (disabling x86 HAVE_CPUID_H / SSE)..."
     python3 - <<'PYINNER'
 import os, re
@@ -618,10 +689,12 @@ arm_guard = '''
 #endif
 '''
 
-for base in (".haxelib/lime/git/project/lib/openal", os.path.expanduser("~/haxelib/lime")):
+for base in (".haxelib/lime", os.path.expanduser("~/haxelib/lime")):
     if not os.path.isdir(base):
         continue
     for root, _, files in os.walk(base):
+        if "openal" not in root:
+            continue
         for fn in files:
             if fn.endswith((".c", ".cpp", ".h", ".hpp")):
                 p = os.path.join(root, fn)
@@ -646,23 +719,32 @@ PYINNER
 setup_haxelibs_and_lime() {
     cd "$SRC_DIR"
     git config --global advice.detachedHead false || true
-    log "Installing FunkinCrew patched haxelib/hmm and project dependencies..."
-    haxelib --global git haxelib https://github.com/FunkinCrew/haxelib.git --quiet || true
-    haxelib --global git hmm https://github.com/FunkinCrew/hmm.git --quiet || true
-    haxelib --global install hmm --quiet || true
-    haxelib --global run hmm setup --quiet || true
 
-    if ! haxelib --global run hmm install -q; then
-        log "hmm install hit a git checkout issue; pre-seeding git dependencies from hmm.json..."
-        preseed_hmm_git_libs
-        haxelib --global run hmm install -q
+    if [[ -f "hmm.json" ]]; then
+        log "Installing project dependencies via hmm.json..."
+        haxelib --global git haxelib https://github.com/FunkinCrew/haxelib.git --quiet || true
+        haxelib --global git hmm https://github.com/FunkinCrew/hmm.git --quiet || true
+        haxelib --global install hmm --quiet || true
+        haxelib --global run hmm setup --quiet || true
+
+        if ! haxelib --global run hmm install -q; then
+            log "hmm install hit a git checkout issue; pre-seeding git dependencies from hmm.json..."
+            preseed_hmm_git_libs
+            haxelib --global run hmm install -q
+        fi
+    elif [[ -f "setup/unix.sh" ]]; then
+        log "No hmm.json found; running setup/unix.sh..."
+        chmod +x setup/unix.sh
+        yes | bash setup/unix.sh || bash setup/unix.sh
     fi
 
     haxelib --global fixrepo || true
 
-    if [[ -d ".haxelib/hxcpp/git/tools/hxcpp" ]]; then
-        log "Compiling hxcpp build tool..."
-        pushd .haxelib/hxcpp/git/tools/hxcpp >/dev/null
+    local hxcpp_tools
+    hxcpp_tools="$(find .haxelib "$HOME/haxelib" -maxdepth 4 -type d -path "*/hxcpp/*/tools/hxcpp" 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$hxcpp_tools" ]]; then
+        log "Compiling hxcpp build tool in $hxcpp_tools..."
+        pushd "$hxcpp_tools" >/dev/null
         haxe compile.hxml
         popd >/dev/null
     fi
@@ -685,11 +767,13 @@ setup_haxelibs_and_lime() {
 # ------------------------------------------------------------------------------
 # Packaging Helpers
 # ------------------------------------------------------------------------------
-detect_deb_version() {
+detect_pkg_version() {
     local ver=""
-    if [[ -f "$SRC_DIR/project.hxp" ]]; then
-        ver=$(grep -oE 'VERSION[^"]*"[0-9]+[^"]*"' "$SRC_DIR/project.hxp" | head -n 1 | grep -oE '"[^"]+"' | tr -d '"' || true)
-    fi
+    for proj in "$SRC_DIR/project.hxp" "$SRC_DIR/Project.xml"; do
+        [[ -f "$proj" ]] || continue
+        ver=$(grep -oE '(VERSION|version)[[:space:]]*=[[:space:]]*"[0-9]+[^"]*"' "$proj" | head -n 1 | grep -oE '"[^"]+"' | tr -d '"' || true)
+        [[ -n "$ver" ]] && break
+    done
     if [[ -z "$ver" ]]; then
         ver="${FUNKIN_VERSION#v}"
     fi
@@ -699,58 +783,85 @@ detect_deb_version() {
     echo "$ver"
 }
 
+detect_linux_binary_name() {
+    local bin_dir="$1"
+    for candidate in "Funkin" "PsychEngine"; do
+        if [[ -f "$bin_dir/$candidate" ]]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    find "$bin_dir" -maxdepth 1 -type f -executable -printf '%f\n' | head -n 1
+}
+
 package_deb() {
     local bin_dir="$1"
-    local deb_arch="$2" # arm64 or armhf
+    local deb_arch="$2"
     local version
-    version="$(detect_deb_version)"
-    local pkg_name="fnf-vslice"
+    version="$(detect_pkg_version)"
+    local bin_name
+    bin_name="$(detect_linux_binary_name "$bin_dir")"
+    [[ -n "$bin_name" ]] || die "No executable binary found in $bin_dir"
+
     local stage_dir
     stage_dir="$(mktemp -d)"
 
-    log "Packaging $bin_dir into .deb ($deb_arch, version $version)..."
+    log "Packaging $bin_dir ($bin_name) into .deb ($deb_arch, version $version)..."
     mkdir -p "$stage_dir/DEBIAN" \
-             "$stage_dir/opt/$pkg_name" \
+             "$stage_dir/opt/$PKG_SLUG" \
              "$stage_dir/usr/local/bin" \
              "$stage_dir/usr/share/applications"
 
-    cp -a "$bin_dir"/. "$stage_dir/opt/$pkg_name/"
-    chmod +x "$stage_dir/opt/$pkg_name/Funkin" || true
-    mkdir -p "$stage_dir/opt/$pkg_name/logs" "$stage_dir/opt/$pkg_name/mods"
-    chmod 1777 "$stage_dir/opt/$pkg_name/logs" "$stage_dir/opt/$pkg_name/mods"
+    cp -a "$bin_dir"/. "$stage_dir/opt/$PKG_SLUG/"
+    chmod +x "$stage_dir/opt/$PKG_SLUG/$bin_name" || true
+    mkdir -p "$stage_dir/opt/$PKG_SLUG/logs" "$stage_dir/opt/$PKG_SLUG/mods"
+    chmod 1777 "$stage_dir/opt/$PKG_SLUG/logs" "$stage_dir/opt/$PKG_SLUG/mods"
 
-    cat > "$stage_dir/usr/local/bin/$pkg_name" <<'EOF'
+    cat > "$stage_dir/usr/local/bin/$PKG_SLUG" <<EOF
 #!/usr/bin/env bash
-cd /opt/fnf-vslice || exit 1
-exec ./Funkin "$@"
+cd /opt/$PKG_SLUG || exit 1
+exec ./$bin_name "\$@"
 EOF
-    chmod 0755 "$stage_dir/usr/local/bin/$pkg_name"
+    chmod 0755 "$stage_dir/usr/local/bin/$PKG_SLUG"
 
-    cat > "$stage_dir/usr/share/applications/$pkg_name.desktop" <<EOF
+    cat > "$stage_dir/usr/share/applications/$PKG_SLUG.desktop" <<EOF
 [Desktop Entry]
-Name=Friday Night Funkin' (V-Slice)
-Comment=Rhythm game built with HaxeFlixel
-Exec=/usr/local/bin/$pkg_name
+Name=$PKG_SLUG
+Comment=Friday Night Funkin' ($ENGINE)
+Exec=/usr/local/bin/$PKG_SLUG
 Terminal=false
 Type=Application
 Categories=Game;AudioVideo;
 EOF
 
     cat > "$stage_dir/DEBIAN/control" <<EOF
-Package: $pkg_name
+Package: $PKG_SLUG
 Version: $version
 Section: games
 Priority: optional
 Architecture: $deb_arch
-Maintainer: FNF V-Slice Builder <builder@localhost>
+Maintainer: FNF Multi-Arch Builder <builder@localhost>
 Depends: libc6, libstdc++6, libgl1, libopenal1, libvlc5
-Description: Friday Night Funkin' V-Slice ($FUNKIN_VERSION) compiled for $deb_arch
+Description: Friday Night Funkin' ($ENGINE $FUNKIN_VERSION) compiled for $deb_arch
 EOF
 
-    local out_deb="$OUT_DIR/${pkg_name}_${version}_${deb_arch}.deb"
+    local out_deb="$OUT_DIR/${PKG_SLUG}_${version}_${deb_arch}.deb"
     dpkg-deb --build --root-owner-group "$stage_dir" "$out_deb"
     rm -rf "$stage_dir"
     log "Created Debian package: $out_deb"
+}
+
+sync_lime_ndll_paths() {
+    local arch_kind="$1" # arm64 or armhf
+    local built_ndll
+    built_ndll="$(find .haxelib/lime "$HOME/haxelib/lime" -name 'lime.ndll' 2>/dev/null | head -n 1 || true)"
+    [[ -n "$built_ndll" ]] || return 0
+    local base
+    base="$(dirname "$(dirname "$built_ndll")")"
+    mkdir -p "$base/Linux" "$base/Linux64"
+    [[ -f "$base/Linux/lime.ndll" ]] || cp -f "$built_ndll" "$base/Linux/lime.ndll"
+    [[ -f "$base/Linux64/lime.ndll" ]] || cp -f "$built_ndll" "$base/Linux64/lime.ndll"
+    export LD_LIBRARY_PATH="$base/Linux:$base/Linux64:${LD_LIBRARY_PATH:-}"
 }
 
 # ------------------------------------------------------------------------------
@@ -758,7 +869,7 @@ EOF
 # ------------------------------------------------------------------------------
 build_linux_arm_native() {
     local deb_arch="$1"   # arm64 or armhf
-    local lime_arch="$2"  # -64 or -arm
+    local lime_arch="$2"  # -arm64 or -armv7
     local hxcpp_def="$3"  # -DHXCPP_ARM64 -DHXCPP_LINUX_ARM64 or -DHXCPP_ARMV7 -DHXCPP_LINUX_ARMV7
 
     setup_haxelibs_and_lime
@@ -769,14 +880,19 @@ build_linux_arm_native() {
     if ! haxelib run lime rebuild linux "$lime_arch" $hxcpp_def -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}; then
         log "Retrying lime rebuild linux with -rpi flag for ARM64/ARM32 Linux..."
         if [[ "$deb_arch" == "arm64" ]]; then
-            haxelib run lime rebuild linux -rpi -64 $hxcpp_def -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}                 || haxelib run lime rebuild linux -rpi -arm64 $hxcpp_def -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
+            haxelib run lime rebuild linux -rpi -64 $hxcpp_def -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"} \
+                || haxelib run lime rebuild linux -rpi -arm64 $hxcpp_def -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
         else
             haxelib run lime rebuild linux -rpi -armv7 $hxcpp_def -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
         fi
     fi
 
-    log "Compiling FNF V-Slice for Linux ($deb_arch)..."
-    haxelib run lime build linux "$BUILD_MODE" "$lime_arch" $hxcpp_def ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
+    sync_lime_ndll_paths "$deb_arch"
+
+    log "Compiling $ENGINE for Linux ($deb_arch)..."
+    if ! haxelib run lime build linux "$BUILD_MODE" "$lime_arch" $hxcpp_def ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}; then
+        haxelib run lime build linux "$BUILD_MODE" "$lime_arch" $hxcpp_def -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
+    fi
 
     local mode_dir="release"
     [[ "$BUILD_MODE" == "-debug" ]] && mode_dir="debug"
@@ -789,7 +905,7 @@ build_linux_arm_native() {
 cleanup_chroot() {
     local dir="${CHROOT_ROOTFS_DIR:-}"
     [[ -n "$dir" ]] || return 0
-    sudo umount -lf "$dir/build/Funkin" 2>/dev/null || true
+    sudo umount -lf "$dir/build/src" 2>/dev/null || true
     sudo umount -lf "$dir/build/out" 2>/dev/null || true
     sudo umount -lf "$dir/dev" 2>/dev/null || true
     sudo umount -lf "$dir/proc" 2>/dev/null || true
@@ -813,7 +929,6 @@ build_linux_arm_via_qemu() {
     fi
 
     if [[ ! -d "$CHROOT_ROOTFS_DIR/usr" ]]; then
-        # Debian Trixie provides prebuilt Haxe 4.3.7 + Neko 2.4.1 packages for both arm64 and armhf
         log "Bootstrapping Debian Trixie $deb_arch rootfs in $CHROOT_ROOTFS_DIR..."
         sudo mkdir -p "$CHROOT_ROOTFS_DIR"
         sudo debootstrap --arch="$deb_arch" --foreign trixie "$CHROOT_ROOTFS_DIR" http://deb.debian.org/debian
@@ -823,11 +938,11 @@ build_linux_arm_via_qemu() {
         sudo cp "$(command -v "$qemu_bin")" "$CHROOT_ROOTFS_DIR/usr/bin/" || true
     fi
 
-    sudo mkdir -p "$CHROOT_ROOTFS_DIR/build/Funkin" "$CHROOT_ROOTFS_DIR/build/out"
+    sudo mkdir -p "$CHROOT_ROOTFS_DIR/build/src" "$CHROOT_ROOTFS_DIR/build/out"
     sudo mount --bind /dev "$CHROOT_ROOTFS_DIR/dev" || true
     sudo mount --bind /proc "$CHROOT_ROOTFS_DIR/proc" || true
     sudo mount --bind /sys "$CHROOT_ROOTFS_DIR/sys" || true
-    sudo mount --bind "$SRC_DIR" "$CHROOT_ROOTFS_DIR/build/Funkin"
+    sudo mount --bind "$SRC_DIR" "$CHROOT_ROOTFS_DIR/build/src"
     sudo mount --bind "$OUT_DIR" "$CHROOT_ROOTFS_DIR/build/out"
     sudo cp /etc/resolv.conf "$CHROOT_ROOTFS_DIR/etc/resolv.conf"
 
@@ -836,7 +951,7 @@ build_linux_arm_via_qemu() {
     local mode_dir="release"
     [[ "$BUILD_MODE" == "-debug" ]] && mode_dir="debug"
 
-    log "Running inside QEMU $deb_arch chroot to install deps and compile FNF V-Slice..."
+    log "Running inside QEMU $deb_arch chroot to install deps and compile $ENGINE..."
     sudo chroot "$CHROOT_ROOTFS_DIR" /bin/bash -e <<CHROOT_EOF
 export DEBIAN_FRONTEND=noninteractive
 export HOME=/root
@@ -849,7 +964,8 @@ fi
 apt-get update
 apt-get install -y git curl wget unzip xz-utils build-essential python3 g++ gcc make cmake pkg-config \
     libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libx11-dev libxext-dev libxi-dev \
-    libxrandr-dev libxinerama-dev libxss-dev libxfixes-dev libxtst-dev libxkbcommon-dev libpulse-dev libxcursor-dev libdbus-1-dev libdrm-dev \
+    libxrandr-dev libxinerama-dev libxss-dev libxfixes-dev libxtst-dev libxkbcommon-dev \
+    libpulse-dev libxcursor-dev libdbus-1-dev libdrm-dev \
     libgbm-dev libudev-dev libwayland-dev libpipewire-0.3-dev libvlc-dev libvlccore-dev \
     neko neko-dev haxe
 
@@ -859,17 +975,17 @@ mkdir -p /root/haxelib
 haxelib setup /root/haxelib
 git config --global advice.detachedHead false || true
 
-cd /build/Funkin
+cd /build/src
 touch .env
 
-haxelib --global git haxelib https://github.com/FunkinCrew/haxelib.git --quiet || true
-haxelib --global git hmm https://github.com/FunkinCrew/hmm.git --quiet || true
-haxelib --global install hmm --quiet || true
-haxelib --global run hmm setup --quiet || true
+if [ -f "hmm.json" ]; then
+    haxelib --global git haxelib https://github.com/FunkinCrew/haxelib.git --quiet || true
+    haxelib --global git hmm https://github.com/FunkinCrew/hmm.git --quiet || true
+    haxelib --global install hmm --quiet || true
+    haxelib --global run hmm setup --quiet || true
 
-if ! haxelib --global run hmm install -q; then
-    echo "hmm install hit a git checkout issue; pre-seeding git dependencies from hmm.json..."
-    python3 - <<'PYEOF'
+    if ! haxelib --global run hmm install -q; then
+        python3 - <<'PYEOF'
 import json, os, subprocess
 with open("hmm.json") as f:
     data = json.load(f)
@@ -894,37 +1010,49 @@ for dep in data.get("dependencies", []):
     with open(os.path.join(lib_dir, ".current"), "w") as cf:
         cf.write("git")
 PYEOF
-    haxelib --global run hmm install -q
+        haxelib --global run hmm install -q
+    fi
+elif [ -f "setup/unix.sh" ]; then
+    chmod +x setup/unix.sh
+    yes | bash setup/unix.sh || bash setup/unix.sh
 fi
 
 haxelib --global fixrepo || true
 
-if [ -d ".haxelib/hxcpp/git/tools/hxcpp" ]; then
-    (cd .haxelib/hxcpp/git/tools/hxcpp && haxe compile.hxml)
+HXCPP_TOOLS="\$(find .haxelib /root/haxelib -maxdepth 4 -type d -path '*/hxcpp/*/tools/hxcpp' 2>/dev/null | head -n 1 || true)"
+if [ -n "\$HXCPP_TOOLS" ]; then
+    (cd "\$HXCPP_TOOLS" && haxe compile.hxml)
 fi
 if [ -d ".haxelib/lime/git" ]; then
     git -C .haxelib/lime/git submodule update --init --recursive --depth 1 || true
 fi
 python3 - <<'PYINNER'
-import os
+import os, re
 arm_guard = "\n/* FNF_ARM_PATCHED */\n#if defined(__aarch64__) || defined(__arm__)\n#undef HAVE_CPUID_H\n#undef HAVE_SSE\n#undef HAVE_SSE2\n#undef HAVE_SSE3\n#undef HAVE_SSE4_1\n#endif\n"
-for root, _, files in os.walk(".haxelib/lime/git/project/lib/openal"):
-    for fn in files:
-        if fn in ("config.h", "config_simd.h", "cpu_caps.cpp"):
-            p = os.path.join(root, fn)
-            with open(p, "r", encoding="utf-8", errors="ignore") as f:
-                c = f.read()
-            if "FNF_ARM_PATCHED" in c:
-                continue
-            if fn == "cpu_caps.cpp":
-                c = "/* FNF_ARM_PATCHED */\n" + c.replace(
-                    "#include <cpuid.h>",
-                    "#if defined(__x86_64__) || defined(__i386__)\n#include <cpuid.h>\n#endif"
-                )
-            else:
-                c = c + arm_guard
-            with open(p, "w", encoding="utf-8") as f:
-                f.write(c)
+for base in (".haxelib/lime", "/root/haxelib/lime"):
+    if not os.path.isdir(base):
+        continue
+    for root, _, files in os.walk(base):
+        if "openal" not in root:
+            continue
+        for fn in files:
+            if fn.endswith((".c", ".cpp", ".h", ".hpp")):
+                p = os.path.join(root, fn)
+                with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                    c = f.read()
+                if "FNF_ARM_PATCHED" in c:
+                    continue
+                if re.search(r'#\s*include\s*[<"]cpuid\.h[>"]', c):
+                    c = "/* FNF_ARM_PATCHED */\n" + re.sub(
+                        r'(#\s*include\s*[<"]cpuid\.h[>"])',
+                        r'#if defined(__x86_64__) || defined(__i386__)\n\1\n#endif',
+                        c,
+                    )
+                    with open(p, "w", encoding="utf-8") as f:
+                        f.write(c)
+                elif fn.startswith("config") and fn.endswith(".h"):
+                    with open(p, "w", encoding="utf-8") as f:
+                        f.write(c + arm_guard)
 PYINNER
 
 yes n | haxelib --always run lime setup -nocffi || true
@@ -932,12 +1060,25 @@ haxelib run lime rebuild tools -nocffi || true
 haxelib run lime rebuild hxcpp -nocffi || true
 if ! haxelib run lime rebuild linux $lime_arch $hxcpp_def -nocffi ${EXTRA_DEFINES[*]:-}; then
     if [ "$deb_arch" = "arm64" ]; then
-        haxelib run lime rebuild linux -rpi -64 $hxcpp_def -nocffi ${EXTRA_DEFINES[*]:-}             || haxelib run lime rebuild linux -rpi -arm64 $hxcpp_def -nocffi ${EXTRA_DEFINES[*]:-}
+        haxelib run lime rebuild linux -rpi -64 $hxcpp_def -nocffi ${EXTRA_DEFINES[*]:-} \
+            || haxelib run lime rebuild linux -rpi -arm64 $hxcpp_def -nocffi ${EXTRA_DEFINES[*]:-}
     else
         haxelib run lime rebuild linux -rpi -armv7 $hxcpp_def -nocffi ${EXTRA_DEFINES[*]:-}
     fi
 fi
-haxelib run lime build linux $BUILD_MODE $lime_arch $hxcpp_def ${EXTRA_DEFINES[*]:-}
+
+BUILT_NDLL="\$(find .haxelib/lime /root/haxelib/lime -name 'lime.ndll' 2>/dev/null | head -n 1 || true)"
+if [ -n "\$BUILT_NDLL" ]; then
+    NDLL_BASE="\$(dirname "\$(dirname "\$BUILT_NDLL")")"
+    mkdir -p "\$NDLL_BASE/Linux" "\$NDLL_BASE/Linux64"
+    [ -f "\$NDLL_BASE/Linux/lime.ndll" ] || cp -f "\$BUILT_NDLL" "\$NDLL_BASE/Linux/lime.ndll"
+    [ -f "\$NDLL_BASE/Linux64/lime.ndll" ] || cp -f "\$BUILT_NDLL" "\$NDLL_BASE/Linux64/lime.ndll"
+    export LD_LIBRARY_PATH="\$NDLL_BASE/Linux:\$NDLL_BASE/Linux64:\${LD_LIBRARY_PATH:-}"
+fi
+
+if ! haxelib run lime build linux $BUILD_MODE $lime_arch $hxcpp_def ${EXTRA_DEFINES[*]:-}; then
+    haxelib run lime build linux $BUILD_MODE $lime_arch $hxcpp_def -nocffi ${EXTRA_DEFINES[*]:-}
+fi
 CHROOT_EOF
 
     cleanup_chroot
@@ -949,7 +1090,7 @@ CHROOT_EOF
 }
 
 # ------------------------------------------------------------------------------
-# Target 3: Android ARMv7 -> .apk
+# Target 3: Android ARMv7 (+ARM64) -> .apk
 # ------------------------------------------------------------------------------
 build_android_armv7() {
     log "Installing Java JDK 17 and Android SDK/NDK..."
@@ -1030,20 +1171,17 @@ EOF
     export HXCPP_COMPILE_THREADS="$(nproc)"
     log "Building host Linux lime.ndll (needed by Lime CLI tools during APK packaging)..."
     haxelib run lime rebuild linux -nocffi
+    sync_lime_ndll_paths "x64"
 
     log "Rebuilding Lime Android binaries (ARMv7 and ARM64)..."
     haxelib run lime rebuild android -armv7 -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
     haxelib run lime rebuild android -arm64 -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
 
-    if [[ -z "${ADMOB_APP_ID:-}" ]] && ! grep -q '^ADMOB_APP_ID=' "$SRC_DIR/.env" 2>/dev/null; then
+    if [[ "$ENGINE" == "vslice" ]] && [[ -z "${ADMOB_APP_ID:-}" ]] && ! grep -q '^ADMOB_APP_ID=' "$SRC_DIR/.env" 2>/dev/null; then
         log "ADMOB_APP_ID not set; adding -DNO_FEATURE_MOBILE_ADVERTISEMENTS..."
         EXTRA_DEFINES+=("-DNO_FEATURE_MOBILE_ADVERTISEMENTS")
     fi
 
-    # Do not pass -DHXCPP_ARMV7 globally on lime build android: project.hxp manages
-    # per-arch defines (ARMV7 + ARM64), and forcing -DHXCPP_ARMV7 causes ld.lld
-    # to mix libvlc-v7.so with aarch64linux on the ARM64 pass.
-    # Avoid repo.maven.apache.org 429 rate-limits on shared CI runners by using Google's Maven Central mirror first
     mkdir -p "$HOME/.gradle/init.d"
     cat > "$HOME/.gradle/gradle.properties" <<'GPROP_EOF'
 org.gradle.daemon=false
@@ -1073,7 +1211,7 @@ GRADLE_EOF
         run_prefix=(xvfb-run -a)
     fi
 
-    log "Building FNF V-Slice APK for Android (ARMv7 + ARM64)..."
+    log "Building $ENGINE APK for Android (ARMv7 + ARM64)..."
     if ! "${run_prefix[@]}" haxelib run lime build android "$BUILD_MODE" ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}; then
         log "Android build failed (possible transient Gradle network/429 error); retrying once..."
         sleep 10
@@ -1084,7 +1222,7 @@ GRADLE_EOF
     apk_found="$(find "$SRC_DIR/export" -type f -name "*.apk" | head -n 1 || true)"
     [[ -n "$apk_found" ]] || die "APK build succeeded but no .apk found in $SRC_DIR/export"
 
-    local out_apk="$OUT_DIR/fnf-vslice-${FUNKIN_VERSION}-armv7.apk"
+    local out_apk="$OUT_DIR/${PKG_SLUG}-${FUNKIN_VERSION}-android.apk"
     cp -f "$apk_found" "$out_apk"
     log "Created Android APK: $out_apk"
 }
@@ -1106,13 +1244,27 @@ build_windows_arm64_llvm_mingw() {
         rm -f "$tmp_tar"
     fi
 
+    # Create compiler wrappers that force -DHX_WINDOWS and undefine __linux__ so hxcpp's
+    # CFFINekoLoader.h uses Windows LoadLibraryA instead of Linux dlopen/dlsym.
+    local wrap_dir="/tmp/win-arm64-cc"
+    mkdir -p "$wrap_dir"
+    cat > "$wrap_dir/clang" <<EOF
+#!/usr/bin/env bash
+exec "$mingw_dir/bin/aarch64-w64-mingw32-clang" -DHX_WINDOWS -U__linux__ -Ulinux "\$@"
+EOF
+    cat > "$wrap_dir/clang++" <<EOF
+#!/usr/bin/env bash
+exec "$mingw_dir/bin/aarch64-w64-mingw32-clang++" -DHX_WINDOWS -U__linux__ -Ulinux "\$@"
+EOF
+    chmod +x "$wrap_dir/clang" "$wrap_dir/clang++"
+
     export PATH="$mingw_dir/bin:$PATH"
     export MINGW_ROOT="$mingw_dir"
     export HXCPP_CLANG=1
-    export CC="aarch64-w64-mingw32-clang"
-    export CXX="aarch64-w64-mingw32-clang++"
-    export AR="aarch64-w64-mingw32-ar"
-    export RANLIB="aarch64-w64-mingw32-ranlib"
+    export CC="$wrap_dir/clang"
+    export CXX="$wrap_dir/clang++"
+    export AR="$mingw_dir/bin/aarch64-w64-mingw32-ar"
+    export RANLIB="$mingw_dir/bin/aarch64-w64-mingw32-ranlib"
 
     setup_haxelibs_and_lime
 
@@ -1120,32 +1272,37 @@ build_windows_arm64_llvm_mingw() {
     export HXCPP_COMPILE_THREADS="$(nproc)"
     log "Building host Linux lime.ndll (needed by Lime CLI tools)..."
     haxelib run lime rebuild linux -nocffi
+    sync_lime_ndll_paths "x64"
 
-    if ! find .haxelib/hxvlc -iname "*arm64*" 2>/dev/null | grep -q .; then
-        log "hxvlc has no Windows ARM64 libvlc binaries; disabling video playback (-DNO_FEATURE_VIDEO_PLAYBACK)..."
-        EXTRA_DEFINES+=("-DNO_FEATURE_VIDEO_PLAYBACK")
+    if ! find .haxelib/hxvlc "$HOME/haxelib/hxvlc" -iname "*arm64*" 2>/dev/null | grep -q .; then
+        log "hxvlc has no Windows ARM64 libvlc binaries; disabling video playback..."
+        if [[ "$ENGINE" == "vslice" ]]; then
+            EXTRA_DEFINES+=("-DNO_FEATURE_VIDEO_PLAYBACK")
+        else
+            EXTRA_DEFINES+=("-DNO_VIDEOS_ALLOWED")
+        fi
     fi
 
     log "Rebuilding Lime for Windows ARM64 (-mingw -arm64 -Dwindows -DHX_WINDOWS -DHXCPP_ARM64)..."
     haxelib run lime rebuild windows -mingw -arm64 -Dmingw -Dwindows -DHX_WINDOWS -DHXCPP_ARM64 -nocffi \
-        -DCC=aarch64-w64-mingw32-clang -DCXX=aarch64-w64-mingw32-clang++ \
+        -DCC="$wrap_dir/clang" -DCXX="$wrap_dir/clang++" \
         ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
 
-    log "Building FNF V-Slice Windows ARM64 (.exe)..."
+    log "Building $ENGINE Windows ARM64 (.exe)..."
     haxelib run lime build windows "$BUILD_MODE" -mingw -arm64 -Dmingw -Dwindows -DHX_WINDOWS -DHXCPP_ARM64 \
-        -DCC=aarch64-w64-mingw32-clang -DCXX=aarch64-w64-mingw32-clang++ \
+        -DCC="$wrap_dir/clang" -DCXX="$wrap_dir/clang++" \
         ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
 
     local exe_found
-    exe_found="$(find "$SRC_DIR/export" -type f -name "Funkin.exe" | head -n 1 || true)"
-    [[ -n "$exe_found" ]] || die "Windows ARM64 build finished but Funkin.exe was not found."
+    exe_found="$(find "$SRC_DIR/export" -type f -name "*.exe" | head -n 1 || true)"
+    [[ -n "$exe_found" ]] || die "Windows ARM64 build finished but no .exe was found."
 
     local mode_dir="release"
     [[ "$BUILD_MODE" == "-debug" ]] && mode_dir="debug"
-    local win_out="$OUT_DIR/fnf-vslice-${FUNKIN_VERSION}-win-arm64"
+    local win_out="$OUT_DIR/${PKG_SLUG}-${FUNKIN_VERSION}-win-arm64"
     mkdir -p "$win_out"
     cp -a "$SRC_DIR/export/$mode_dir/windows/bin/." "$win_out/"
-    log "Created Windows ARM64 build with .exe at: $win_out/Funkin.exe"
+    log "Created Windows ARM64 build at: $win_out"
 }
 
 build_windows_arm64_qemu_vm() {
@@ -1182,6 +1339,26 @@ build_windows_arm64_qemu_vm() {
 }
 
 # ------------------------------------------------------------------------------
+# Target 5: HTML5 (Web) -> .zip
+# ------------------------------------------------------------------------------
+build_html5() {
+    setup_haxelibs_and_lime
+
+    cd "$SRC_DIR"
+    log "Building $ENGINE for HTML5..."
+    haxelib run lime build html5 "$BUILD_MODE" -nocffi ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"}
+
+    local mode_dir="release"
+    [[ "$BUILD_MODE" == "-debug" ]] && mode_dir="debug"
+    local html_dir="$SRC_DIR/export/$mode_dir/html5/bin"
+    [[ -d "$html_dir" ]] || die "Expected HTML5 build output not found at $html_dir"
+
+    local out_zip="$OUT_DIR/${PKG_SLUG}-${FUNKIN_VERSION}-html5.zip"
+    (cd "$html_dir" && zip -rq "$out_zip" .)
+    log "Created HTML5 bundle: $out_zip"
+}
+
+# ------------------------------------------------------------------------------
 # Main Execution
 # ------------------------------------------------------------------------------
 main() {
@@ -1194,7 +1371,7 @@ main() {
         show_whiptail_ui
     fi
 
-    log "Starting FNF V-Slice ($FUNKIN_VERSION) build for $TARGET_ARCH on host $HOST_ARCH"
+    log "Starting $ENGINE ($FUNKIN_VERSION) build for $TARGET_ARCH on host $HOST_ARCH"
     if needs_qemu_chroot; then
         install_host_minimal_packages
     else
@@ -1202,7 +1379,7 @@ main() {
         install_haxe_and_neko
     fi
 
-    prepare_funkin_source
+    prepare_source
 
     case "$TARGET_ARCH" in
         linux-arm64)
@@ -1229,6 +1406,9 @@ main() {
                 build_windows_arm64_llvm_mingw
             fi
             ;;
+        html5)
+            build_html5
+            ;;
         *)
             die "Unknown target: $TARGET_ARCH"
             ;;
@@ -1238,7 +1418,7 @@ main() {
         log "Build complete! Output directory: $OUT_DIR"
     else
         whiptail --title "Build Complete" --backtitle "$BACKTITLE" \
-            --msgbox "FNF V-Slice ($FUNKIN_VERSION) build for '$TARGET_ARCH' finished!\n\nOutput directory:\n$OUT_DIR\n\nBuild log:\n$LOG_FILE" 13 72
+            --msgbox "$ENGINE ($FUNKIN_VERSION) build for '$TARGET_ARCH' finished!\n\nOutput directory:\n$OUT_DIR\n\nBuild log:\n$LOG_FILE" 13 72
     fi
 }
 
