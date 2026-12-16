@@ -1,10 +1,18 @@
-name: Build FNF V-Slice Multi-Arch
+name: Build FNF Multi-Arch (V-Slice & Psych Engine)
 
 on:
   workflow_dispatch:
     inputs:
+      engine:
+        description: 'FNF Engine to compile'
+        required: true
+        default: 'vslice'
+        type: choice
+        options:
+          - vslice
+          - psych
       version:
-        description: 'FNF V-Slice branch, tag, or commit (e.g. main, v0.8.6)'
+        description: 'Branch, tag, or commit (e.g. main, v0.8.6, 1.0)'
         required: true
         default: 'main'
         type: string
@@ -19,6 +27,7 @@ on:
           - linux-arm32
           - android-armv7
           - windows-arm64
+          - html5
       publish_to:
         description: 'Where to upload the compiled builds'
         required: true
@@ -41,7 +50,7 @@ on:
       release_notes:
         description: 'Release description (only used for release-new)'
         required: false
-        default: 'Automated FNF V-Slice ARM build.'
+        default: 'Automated FNF ARM/Web build.'
         type: string
   release:
     types: [published]
@@ -54,9 +63,10 @@ permissions:
 
 jobs:
   prepare:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-latest
     outputs:
       should_build: ${{ steps.plan.outputs.should_build }}
+      engine: ${{ steps.plan.outputs.engine }}
       version: ${{ steps.plan.outputs.version }}
       publish_to: ${{ steps.plan.outputs.publish_to }}
       release_tag: ${{ steps.plan.outputs.release_tag }}
@@ -69,6 +79,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           SHOULD_BUILD="true"
+          ENGINE="${{ inputs.engine || 'vslice' }}"
           VERSION="${{ inputs.version || 'main' }}"
           TARGET="${{ inputs.target || 'all' }}"
           PUBLISH_TO="${{ inputs.publish_to || 'artifact' }}"
@@ -86,10 +97,11 @@ jobs:
               echo "No new FunkinCrew/Funkin release found (latest: ${LATEST_TAG:-unknown})."
               SHOULD_BUILD="false"
             else
+              ENGINE="vslice"
               VERSION="$LATEST_TAG"
               PUBLISH_TO="release-new"
               REL_TAG="$LATEST_TAG"
-              REL_TITLE="FNF V-Slice $LATEST_TAG (ARM Builds)"
+              REL_TITLE="FNF V-Slice $LATEST_TAG (ARM & Web Builds)"
               REL_NOTES="Automatically compiled from FunkinCrew/Funkin release $LATEST_TAG."
             fi
           fi
@@ -99,11 +111,11 @@ jobs:
             exit 1
           fi
 
-          if [ -z "$REL_TAG" ]; then REL_TAG="$VERSION"; fi
-          if [ -z "$REL_TITLE" ]; then REL_TITLE="FNF V-Slice $VERSION (ARM Builds)"; fi
+          if [ -z "$REL_TAG" ]; then REL_TAG="${ENGINE}-${VERSION}"; fi
+          if [ -z "$REL_TITLE" ]; then REL_TITLE="FNF ($ENGINE) $VERSION (ARM & Web Builds)"; fi
 
           if [ "$TARGET" = "all" ]; then
-            MATRIX='[{"target":"linux-arm64","os":"ubuntu-24.04-arm"},{"target":"linux-arm32","os":"ubuntu-24.04"},{"target":"android-armv7","os":"ubuntu-24.04"},{"target":"windows-arm64","os":"ubuntu-24.04"}]'
+            MATRIX='[{"target":"linux-arm64","os":"ubuntu-24.04-arm"},{"target":"linux-arm32","os":"ubuntu-24.04"},{"target":"android-armv7","os":"ubuntu-24.04"},{"target":"windows-arm64","os":"ubuntu-24.04"},{"target":"html5","os":"ubuntu-24.04"}]'
           elif [ "$TARGET" = "linux-arm64" ]; then
             MATRIX='[{"target":"linux-arm64","os":"ubuntu-24.04-arm"}]'
           else
@@ -111,6 +123,7 @@ jobs:
           fi
 
           echo "should_build=$SHOULD_BUILD" >> "$GITHUB_OUTPUT"
+          echo "engine=$ENGINE" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "publish_to=$PUBLISH_TO" >> "$GITHUB_OUTPUT"
           echo "release_tag=$REL_TAG" >> "$GITHUB_OUTPUT"
@@ -154,13 +167,14 @@ jobs:
       - name: Make build script executable
         run: chmod +x build_fnf_vslice.sh
 
-      - name: Run FNF V-Slice builder (${{ matrix.target }})
+      - name: Run FNF builder (${{ needs.prepare.outputs.engine }} / ${{ matrix.target }})
         run: |
           bash build_fnf_vslice.sh \
             --cli \
+            --engine "${{ needs.prepare.outputs.engine }}" \
             --target "${{ matrix.target }}" \
             --version "${{ needs.prepare.outputs.version }}" \
-            --src "$GITHUB_WORKSPACE/funkin-src" \
+            --src "$GITHUB_WORKSPACE/fnf-src" \
             --out "$GITHUB_WORKSPACE/build-output" \
             --yes
 
@@ -168,14 +182,14 @@ jobs:
         if: matrix.target == 'windows-arm64'
         run: |
           cd "$GITHUB_WORKSPACE/build-output"
-          for d in fnf-vslice-*-win-arm64; do
+          for d in fnf-*-win-arm64; do
             [ -d "$d" ] && zip -r "${d}.zip" "$d" && rm -rf "$d"
           done
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: fnf-vslice-${{ matrix.target }}-${{ needs.prepare.outputs.version }}
+          name: ${{ needs.prepare.outputs.engine }}-${{ matrix.target }}-${{ needs.prepare.outputs.version }}
           path: build-output/
           if-no-files-found: error
 
